@@ -1,0 +1,349 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated customer or administrator profile.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Customer display name."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Verified account email address."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30,
+          "description": "Optional pickup contact phone."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["customer", "admin"],
+          "description": "User role; defaults to customer."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of profile creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last profile update."
+        }
+      },
+      "required": ["uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrator lookup document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "addedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "addedBy", "createdAt"]
+    },
+    "FoodStall": {
+      "title": "FoodStall",
+      "description": "A food hall stall offering pre-order dishes.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "cuisine": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 50
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 280
+        },
+        "boothNumber": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "prepMinutes": {
+          "type": "integer"
+        },
+        "isOpen": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "cuisine", "description", "boothNumber", "prepMinutes", "isOpen", "createdAt", "updatedAt"]
+    },
+    "MenuItem": {
+      "title": "MenuItem",
+      "description": "An individual dish or beverage available for pre-order from a food stall.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "stallId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "stallName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Noodles & Bowls", "Grill & Skewers", "Breads & Buns", "Drinks & Sweets"]
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 260
+        },
+        "priceCents": {
+          "type": "integer"
+        },
+        "prepMinutes": {
+          "type": "integer"
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "stallId", "stallName", "name", "category", "description", "priceCents", "prepMinutes", "imageUrl", "available", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer food stall pre-order record.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderCode": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "customerEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "pickupSlot": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list (1-20) of pre-ordered items."
+        },
+        "subtotalCents": {
+          "type": "integer"
+        },
+        "feeCents": {
+          "type": "integer"
+        },
+        "totalCents": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["confirmed", "preparing", "ready", "completed", "cancelled"]
+        },
+        "paymentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["card", "wallet", "cash_at_stall"]
+        },
+        "paymentLabel": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["paid", "pay_at_stall", "refunded"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "orderCode", "userId", "customerName", "customerEmail", "pickupSlot", "notes", "items", "subtotalCents", "feeCents", "totalCents", "status", "paymentId", "paymentMethod", "paymentLabel", "paymentStatus", "createdAt", "updatedAt"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Payment transaction summary linked atomically to a pre-order.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderCode": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "method": {
+          "type": "string",
+          "enum": ["card", "wallet", "cash_at_stall"]
+        },
+        "providerLabel": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "last4": {
+          "type": "string",
+          "maxLength": 4
+        },
+        "amountCents": {
+          "type": "integer"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["USD"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["paid", "pending_stall", "refunded"]
+        },
+        "transactionRef": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "orderId", "orderCode", "userId", "customerName", "method", "providerLabel", "last4", "amountCents", "currency", "status", "transactionRef", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles isolated to owner and admin."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted administrator directory."
+    },
+    "/stalls/{stallId}": {
+      "schema": { "$ref": "#/entities/FoodStall" },
+      "description": "Public food stall directory."
+    },
+    "/menuItems/{itemId}": {
+      "schema": { "$ref": "#/entities/MenuItem" },
+      "description": "Public food stall menu items."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer pre-orders scoped by userId or admin."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "Payment transaction summaries linked atomically to orders."
+    }
+  }
+}

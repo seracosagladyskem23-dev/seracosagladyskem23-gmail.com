@@ -1,0 +1,6 @@
+{
+  "name": "Hawker Lane",
+  "description": "Artisanal food hall pre-order marketplace with real-time kitchen tracking, checkout payments, and stall admin console.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,332 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Connection check endpoint
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // --- Global Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'seracosagladyskem23@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'phone', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30))
+        && data.role in ['customer', 'admin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'addedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'addedBy', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && isValidId(data.addedBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFoodStall(data) {
+      return data.keys().hasAll(['id', 'name', 'cuisine', 'description', 'boothNumber', 'prepMinutes', 'isOpen', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'cuisine', 'description', 'boothNumber', 'prepMinutes', 'isOpen', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.cuisine is string && data.cuisine.size() >= 2 && data.cuisine.size() <= 50
+        && data.description is string && data.description.size() <= 280
+        && data.boothNumber is string && data.boothNumber.size() >= 1 && data.boothNumber.size() <= 20
+        && data.prepMinutes is int && data.prepMinutes >= 1 && data.prepMinutes <= 120
+        && data.isOpen is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMenuItem(data) {
+      return data.keys().hasAll(['id', 'stallId', 'stallName', 'name', 'category', 'description', 'priceCents', 'prepMinutes', 'imageUrl', 'available', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'stallId', 'stallName', 'name', 'category', 'description', 'priceCents', 'prepMinutes', 'imageUrl', 'available', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.stallId)
+        && data.stallName is string && data.stallName.size() >= 2 && data.stallName.size() <= 80
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.category in ['Noodles & Bowls', 'Grill & Skewers', 'Breads & Buns', 'Drinks & Sweets']
+        && data.description is string && data.description.size() <= 260
+        && data.priceCents is int && data.priceCents >= 50 && data.priceCents <= 500000
+        && data.prepMinutes is int && data.prepMinutes >= 1 && data.prepMinutes <= 120
+        && data.imageUrl is string && data.imageUrl.size() <= 300
+        && data.available is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderItemMap(item) {
+      return item is map
+        && item.keys().hasAll(['itemId', 'name', 'stallId', 'stallName', 'quantity', 'unitPriceCents'])
+        && item.keys().hasOnly(['itemId', 'name', 'stallId', 'stallName', 'quantity', 'unitPriceCents'])
+        && isValidId(item.itemId)
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 100
+        && isValidId(item.stallId)
+        && item.stallName is string && item.stallName.size() >= 1 && item.stallName.size() <= 80
+        && item.quantity is int && item.quantity >= 1 && item.quantity <= 50
+        && item.unitPriceCents is int && item.unitPriceCents >= 50 && item.unitPriceCents <= 500000;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'id', 'orderCode', 'userId', 'customerName', 'customerEmail',
+          'pickupSlot', 'notes', 'items', 'subtotalCents', 'feeCents',
+          'totalCents', 'status', 'paymentId', 'paymentMethod',
+          'paymentLabel', 'paymentStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orderCode', 'userId', 'customerName', 'customerEmail',
+          'pickupSlot', 'notes', 'items', 'subtotalCents', 'feeCents',
+          'totalCents', 'status', 'paymentId', 'paymentMethod',
+          'paymentLabel', 'paymentStatus', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.orderCode is string && data.orderCode.size() >= 3 && data.orderCode.size() <= 20
+        && isValidId(data.userId)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 80
+        && data.customerEmail is string && data.customerEmail.size() >= 3 && data.customerEmail.size() <= 160
+        && data.pickupSlot is string && data.pickupSlot.size() >= 2 && data.pickupSlot.size() <= 40
+        && data.notes is string && data.notes.size() <= 240
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 20
+        && isValidOrderItemMap(data.items[0])
+        && data.subtotalCents is int && data.subtotalCents >= 50 && data.subtotalCents <= 5000000
+        && data.feeCents is int && data.feeCents >= 0 && data.feeCents <= 500000
+        && data.totalCents is int && data.totalCents == data.subtotalCents + data.feeCents
+        && data.status in ['confirmed', 'preparing', 'ready', 'completed', 'cancelled']
+        && isValidId(data.paymentId)
+        && data.paymentMethod in ['card', 'wallet', 'cash_at_stall']
+        && data.paymentLabel is string && data.paymentLabel.size() >= 2 && data.paymentLabel.size() <= 60
+        && data.paymentStatus in ['paid', 'pay_at_stall', 'refunded']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll([
+          'id', 'orderId', 'orderCode', 'userId', 'customerName',
+          'method', 'providerLabel', 'last4', 'amountCents',
+          'currency', 'status', 'transactionRef', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orderId', 'orderCode', 'userId', 'customerName',
+          'method', 'providerLabel', 'last4', 'amountCents',
+          'currency', 'status', 'transactionRef', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.orderId)
+        && data.orderCode is string && data.orderCode.size() >= 3 && data.orderCode.size() <= 20
+        && isValidId(data.userId)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 80
+        && data.method in ['card', 'wallet', 'cash_at_stall']
+        && data.providerLabel is string && data.providerLabel.size() >= 2 && data.providerLabel.size() <= 60
+        && data.last4 is string && data.last4.size() <= 4
+        && data.amountCents is int && data.amountCents >= 50 && data.amountCents <= 5500000
+        && data.currency == 'USD'
+        && data.status in ['paid', 'pending_stall', 'refunded']
+        && data.transactionRef is string && data.transactionRef.size() >= 4 && data.transactionRef.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Users (PII isolated: owner or admin only)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isVerifiedUser()
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && (incoming().role == 'customer' || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isVerifiedUser()
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().email == existing().email
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 2. Admins
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isSignedIn() && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(adminId)
+        && isAdmin()
+        && isValidAdminRecord(incoming())
+        && incoming().uid == adminId
+        && incoming().addedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(adminId) && isAdmin() && adminId != request.auth.uid;
+    }
+
+    // 3. Food Stalls (Public catalog, Admin managed)
+    match /stalls/{stallId} {
+      allow get: if isValidId(stallId);
+      allow list: if true;
+      allow create: if isValidId(stallId)
+        && isAdmin()
+        && isValidFoodStall(incoming())
+        && incoming().id == stallId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(stallId)
+        && isAdmin()
+        && isValidFoodStall(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'cuisine', 'description', 'boothNumber', 'prepMinutes', 'isOpen', 'updatedAt']);
+      allow delete: if isValidId(stallId) && isAdmin();
+    }
+
+    // 4. Menu Items (Public catalog, Admin managed)
+    match /menuItems/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if true;
+      allow create: if isValidId(itemId)
+        && isAdmin()
+        && isValidMenuItem(incoming())
+        && incoming().id == itemId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/stalls/$(incoming().stallId));
+      allow update: if isValidId(itemId)
+        && isAdmin()
+        && isValidMenuItem(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['stallId', 'stallName', 'name', 'category', 'description', 'priceCents', 'prepMinutes', 'imageUrl', 'available', 'updatedAt']);
+      allow delete: if isValidId(itemId) && isAdmin();
+    }
+
+    // 5. Orders (Owner or Admin, atomic with Payment on create)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(orderId)
+        && isVerifiedUser()
+        && isValidOrder(incoming())
+        && incoming().id == orderId
+        && incoming().userId == request.auth.uid
+        && incoming().customerEmail == request.auth.token.email
+        && incoming().status == 'confirmed'
+        && (
+          (incoming().paymentMethod == 'cash_at_stall' && incoming().paymentStatus == 'pay_at_stall') ||
+          (incoming().paymentMethod in ['card', 'wallet'] && incoming().paymentStatus == 'paid')
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/payments/$(incoming().paymentId))
+        && getAfter(/databases/$(database)/documents/payments/$(incoming().paymentId)).data.orderId == orderId
+        && getAfter(/databases/$(database)/documents/payments/$(incoming().paymentId)).data.userId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/payments/$(incoming().paymentId)).data.amountCents == incoming().totalCents;
+      allow update: if isValidId(orderId)
+        && isVerifiedUser()
+        && isValidOrder(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().paymentId == existing().paymentId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'updatedAt'])
+          ) || (
+            existing().userId == request.auth.uid
+            && existing().status == 'confirmed'
+            && incoming().status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 6. Payments (Owner or Admin, atomic with Order on create)
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(paymentId)
+        && isVerifiedUser()
+        && isValidPayment(incoming())
+        && incoming().id == paymentId
+        && incoming().userId == request.auth.uid
+        && (
+          (incoming().method == 'cash_at_stall' && incoming().status == 'pending_stall') ||
+          (incoming().method in ['card', 'wallet'] && incoming().status == 'paid')
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId));
+      allow update: if isValidId(paymentId)
+        && isAdmin()
+        && isValidPayment(incoming())
+        && incoming().id == existing().id
+        && incoming().orderId == existing().orderId
+        && incoming().userId == existing().userId
+        && incoming().amountCents == existing().amountCents
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if false;
+    }
+  }
+}
