@@ -24,10 +24,17 @@ const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 
-db.exec(`
+const CATEGORY_SEED = [
+  { id: 'cat_noodles', name: 'Noodles & Bowls', sort_order: 1 },
+  { id: 'cat_grill', name: 'Grill & Skewers', sort_order: 2 },
+  { id: 'cat_breads', name: 'Breads & Buns', sort_order: 3 },
+  { id: 'cat_drinks', name: 'Drinks & Sweets', sort_order: 4 },
+];
+
+const SCHEMA_3NF_DDL = `
   CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
+    name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 2 AND 80),
     name_lower TEXT UNIQUE NOT NULL,
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL CHECK(role IN ('customer', 'admin')),
@@ -36,74 +43,347 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS sessions (
     token_id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    expires_at INTEGER NOT NULL
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL CHECK(expires_at > 0)
   );
 
   CREATE TABLE IF NOT EXISTS stalls (
     id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
+    name TEXT NOT NULL UNIQUE,
     cuisine TEXT NOT NULL,
-    description TEXT NOT NULL,
-    booth_number TEXT NOT NULL,
-    prep_minutes INTEGER NOT NULL,
-    is_open INTEGER NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    booth_number TEXT NOT NULL UNIQUE,
+    prep_minutes INTEGER NOT NULL CHECK(prep_minutes BETWEEN 1 AND 120),
+    is_open INTEGER NOT NULL DEFAULT 1 CHECK(is_open IN (0, 1)),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS categories (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    sort_order INTEGER NOT NULL DEFAULT 0 CHECK(sort_order >= 0)
   );
 
   CREATE TABLE IF NOT EXISTS menu_items (
     id TEXT PRIMARY KEY,
-    stall_id TEXT NOT NULL,
-    stall_name TEXT NOT NULL,
+    stall_id TEXT NOT NULL REFERENCES stalls(id) ON DELETE CASCADE,
+    category_id TEXT NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
     name TEXT NOT NULL,
-    category TEXT NOT NULL,
-    description TEXT NOT NULL,
-    price_cents INTEGER NOT NULL,
-    prep_minutes INTEGER NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    price_cents INTEGER NOT NULL CHECK(price_cents >= 50),
+    prep_minutes INTEGER NOT NULL CHECK(prep_minutes BETWEEN 1 AND 120),
     image_url TEXT NOT NULL,
-    available INTEGER NOT NULL,
+    available INTEGER NOT NULL DEFAULT 1 CHECK(available IN (0, 1)),
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    UNIQUE(stall_id, name)
   );
 
   CREATE TABLE IF NOT EXISTS orders (
     id TEXT PRIMARY KEY,
-    order_code TEXT NOT NULL,
-    user_id TEXT NOT NULL,
-    customer_name TEXT NOT NULL,
+    order_code TEXT NOT NULL UNIQUE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     pickup_slot TEXT NOT NULL,
-    notes TEXT NOT NULL,
-    items_json TEXT NOT NULL,
-    subtotal_cents INTEGER NOT NULL,
-    fee_cents INTEGER NOT NULL,
-    total_cents INTEGER NOT NULL,
-    status TEXT NOT NULL,
-    payment_id TEXT NOT NULL,
-    payment_method TEXT NOT NULL,
-    payment_label TEXT NOT NULL,
-    payment_status TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    fee_cents INTEGER NOT NULL DEFAULT 150 CHECK(fee_cents >= 0),
+    status TEXT NOT NULL DEFAULT 'confirmed'
+      CHECK(status IN ('confirmed', 'preparing', 'ready', 'completed', 'cancelled')),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS order_items (
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    menu_item_id TEXT NOT NULL REFERENCES menu_items(id) ON DELETE RESTRICT,
+    quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 50),
+    unit_price_cents INTEGER NOT NULL CHECK(unit_price_cents >= 50),
+    PRIMARY KEY (order_id, menu_item_id)
+  );
+
   CREATE TABLE IF NOT EXISTS payments (
     id TEXT PRIMARY KEY,
-    order_id TEXT NOT NULL,
-    order_code TEXT NOT NULL,
-    user_id TEXT NOT NULL,
-    customer_name TEXT NOT NULL,
-    method TEXT NOT NULL,
+    order_id TEXT NOT NULL UNIQUE REFERENCES orders(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    method TEXT NOT NULL CHECK(method IN ('card', 'wallet', 'cash_at_stall')),
     provider_label TEXT NOT NULL,
-    last4 TEXT NOT NULL,
-    amount_cents INTEGER NOT NULL,
-    currency TEXT NOT NULL,
-    status TEXT NOT NULL,
-    transaction_ref TEXT NOT NULL,
+    last4 TEXT NOT NULL CHECK(length(last4) = 4),
+    amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+    currency TEXT NOT NULL DEFAULT 'USD' CHECK(currency IN ('USD')),
+    status TEXT NOT NULL CHECK(status IN ('paid', 'pending_stall', 'refunded')),
+    transaction_ref TEXT NOT NULL UNIQUE,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
-`);
+
+  CREATE INDEX IF NOT EXISTS idx_menu_items_stall_id    ON menu_items(stall_id);
+  CREATE INDEX IF NOT EXISTS idx_menu_items_category_id ON menu_items(category_id);
+  CREATE INDEX IF NOT EXISTS idx_orders_user_id         ON orders(user_id);
+  CREATE INDEX IF NOT EXISTS idx_order_items_menu_item  ON order_items(menu_item_id);
+  CREATE INDEX IF NOT EXISTS idx_payments_user_id       ON payments(user_id);
+
+  DROP VIEW IF EXISTS v_order_summaries;
+  CREATE VIEW v_order_summaries AS
+  SELECT
+    o.id,
+    o.order_code,
+    o.user_id,
+    u.name AS customer_name,
+    o.pickup_slot,
+    o.notes,
+    o.fee_cents,
+    o.status,
+    COALESCE(SUM(oi.quantity * oi.unit_price_cents), 0) AS subtotal_cents,
+    COALESCE(SUM(oi.quantity * oi.unit_price_cents), 0) + o.fee_cents AS total_cents,
+    pay.id AS payment_id,
+    pay.method AS payment_method,
+    pay.provider_label AS payment_label,
+    pay.status AS payment_record_status,
+    o.created_at,
+    o.updated_at
+  FROM orders o
+  JOIN users u ON u.id = o.user_id
+  LEFT JOIN order_items oi ON oi.order_id = o.id
+  LEFT JOIN payments pay ON pay.order_id = o.id
+  GROUP BY o.id, u.name, pay.id, pay.method, pay.provider_label, pay.status;
+
+  DROP VIEW IF EXISTS v_admin_stall_revenue;
+  CREATE VIEW v_admin_stall_revenue AS
+  SELECT
+    s.id AS stall_id,
+    s.name AS stall_name,
+    s.booth_number,
+    s.is_open,
+    COUNT(DISTINCT o.id) AS total_orders,
+    COALESCE(SUM(oi.quantity), 0) AS units_sold,
+    COALESCE(SUM(oi.quantity * oi.unit_price_cents), 0) AS gross_revenue_cents
+  FROM stalls s
+  LEFT JOIN menu_items m ON m.stall_id = s.id
+  LEFT JOIN order_items oi ON oi.menu_item_id = m.id
+  LEFT JOIN orders o ON o.id = oi.order_id AND o.status <> 'cancelled'
+  GROUP BY s.id, s.name, s.booth_number, s.is_open;
+
+  CREATE TRIGGER IF NOT EXISTS trg_stalls_updated
+    AFTER UPDATE ON stalls
+    FOR EACH ROW
+    WHEN NEW.updated_at = OLD.updated_at
+  BEGIN
+    UPDATE stalls SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = NEW.id;
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_menu_items_updated
+    AFTER UPDATE ON menu_items
+    FOR EACH ROW
+    WHEN NEW.updated_at = OLD.updated_at
+  BEGIN
+    UPDATE menu_items SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = NEW.id;
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_orders_updated
+    AFTER UPDATE ON orders
+    FOR EACH ROW
+    WHEN NEW.updated_at = OLD.updated_at
+  BEGIN
+    UPDATE orders SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = NEW.id;
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_payments_updated
+    AFTER UPDATE ON payments
+    FOR EACH ROW
+    WHEN NEW.updated_at = OLD.updated_at
+  BEGIN
+    UPDATE payments SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = NEW.id;
+  END;
+`;
+
+function initOrMigrateSchema3NF() {
+  const legacyCheck = db
+    .prepare("SELECT COUNT(*) AS cnt FROM pragma_table_info('orders') WHERE name = 'items_json'")
+    .get() as { cnt: number };
+
+  if (legacyCheck.cnt > 0) {
+    const oldUsers = db.prepare('SELECT * FROM users').all() as Array<Record<string, unknown>>;
+    const oldSessions = db.prepare('SELECT * FROM sessions').all() as Array<Record<string, unknown>>;
+    const oldStalls = db.prepare('SELECT * FROM stalls').all() as Array<Record<string, unknown>>;
+    const oldItems = db.prepare('SELECT * FROM menu_items').all() as Array<Record<string, unknown>>;
+    const oldOrders = db.prepare('SELECT * FROM orders').all() as Array<Record<string, unknown>>;
+    const oldPayments = db.prepare('SELECT * FROM payments').all() as Array<Record<string, unknown>>;
+
+    const catMap = new Map<string, string>(CATEGORY_SEED.map((c) => [c.name, c.id]));
+
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(`
+        DROP VIEW IF EXISTS v_order_summaries;
+        DROP VIEW IF EXISTS v_admin_stall_revenue;
+        DROP TABLE IF EXISTS payments;
+        DROP TABLE IF EXISTS order_items;
+        DROP TABLE IF EXISTS orders;
+        DROP TABLE IF EXISTS menu_items;
+        DROP TABLE IF EXISTS categories;
+        DROP TABLE IF EXISTS stalls;
+        DROP TABLE IF EXISTS sessions;
+        DROP TABLE IF EXISTS users;
+      `);
+      db.exec(SCHEMA_3NF_DDL);
+
+      const insUser = db.prepare(
+        'INSERT INTO users (id, name, name_lower, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      );
+      for (const u of oldUsers) {
+        insUser.run(
+          String(u.id),
+          String(u.name),
+          String(u.name_lower),
+          String(u.password_hash),
+          String(u.role),
+          String(u.created_at),
+        );
+      }
+
+      const validUserIds = new Set(oldUsers.map((u) => String(u.id)));
+      const insSession = db.prepare(
+        'INSERT INTO sessions (token_id, user_id, expires_at) VALUES (?, ?, ?)',
+      );
+      for (const s of oldSessions) {
+        if (validUserIds.has(String(s.user_id))) {
+          insSession.run(String(s.token_id), String(s.user_id), Number(s.expires_at));
+        }
+      }
+
+      const insStall = db.prepare(
+        'INSERT INTO stalls (id, name, cuisine, description, booth_number, prep_minutes, is_open, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      );
+      for (const st of oldStalls) {
+        insStall.run(
+          String(st.id),
+          String(st.name),
+          String(st.cuisine),
+          String(st.description ?? ''),
+          String(st.booth_number),
+          Math.max(1, Number(st.prep_minutes) || 10),
+          Number(st.is_open) ? 1 : 0,
+          String(st.created_at),
+          String(st.updated_at),
+        );
+      }
+
+      const insCat = db.prepare(
+        'INSERT OR IGNORE INTO categories (id, name, sort_order) VALUES (?, ?, ?)',
+      );
+      for (const c of CATEGORY_SEED) {
+        insCat.run(c.id, c.name, c.sort_order);
+      }
+
+      const insItem = db.prepare(
+        'INSERT INTO menu_items (id, stall_id, category_id, name, description, price_cents, prep_minutes, image_url, available, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      );
+      const validItemIds = new Set<string>();
+      for (const it of oldItems) {
+        const catName = String(it.category || 'Noodles & Bowls');
+        let catId = catMap.get(catName);
+        if (!catId) {
+          catId = `cat_${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
+          insCat.run(catId, catName, 99);
+          catMap.set(catName, catId);
+        }
+        insItem.run(
+          String(it.id),
+          String(it.stall_id),
+          catId,
+          String(it.name),
+          String(it.description ?? ''),
+          Math.max(50, Number(it.price_cents) || 50),
+          Math.max(1, Number(it.prep_minutes) || 10),
+          String(it.image_url),
+          Number(it.available) ? 1 : 0,
+          String(it.created_at),
+          String(it.updated_at),
+        );
+        validItemIds.add(String(it.id));
+      }
+
+      const insOrder = db.prepare(
+        'INSERT INTO orders (id, order_code, user_id, pickup_slot, notes, fee_cents, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      );
+      const insOrderItem = db.prepare(
+        'INSERT INTO order_items (order_id, menu_item_id, quantity, unit_price_cents) VALUES (?, ?, ?, ?)',
+      );
+      const validOrderIds = new Set<string>();
+      for (const o of oldOrders) {
+        if (!validUserIds.has(String(o.user_id))) continue;
+        const oid = String(o.id);
+        insOrder.run(
+          oid,
+          String(o.order_code),
+          String(o.user_id),
+          String(o.pickup_slot),
+          String(o.notes ?? ''),
+          Math.max(0, Number(o.fee_cents) || 0),
+          String(o.status),
+          String(o.created_at),
+          String(o.updated_at),
+        );
+        validOrderIds.add(oid);
+
+        let parsedItems: Array<{ itemId?: string; quantity?: number; unitPriceCents?: number }> = [];
+        try {
+          parsedItems = JSON.parse(String(o.items_json ?? '[]'));
+        } catch {
+          parsedItems = [];
+        }
+        const merged = new Map<string, { qty: number; price: number }>();
+        for (const line of parsedItems) {
+          if (!line.itemId || !validItemIds.has(line.itemId)) continue;
+          const prev = merged.get(line.itemId);
+          const qty = Math.max(1, Math.min(50, Math.floor(Number(line.quantity) || 1)));
+          const price = Math.max(50, Math.floor(Number(line.unitPriceCents) || 50));
+          merged.set(line.itemId, {
+            qty: Math.min(50, (prev?.qty ?? 0) + qty),
+            price,
+          });
+        }
+        for (const [menuItemId, vals] of merged.entries()) {
+          insOrderItem.run(oid, menuItemId, vals.qty, vals.price);
+        }
+      }
+
+      const insPayment = db.prepare(
+        'INSERT INTO payments (id, order_id, user_id, method, provider_label, last4, amount_cents, currency, status, transaction_ref, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      );
+      for (const p of oldPayments) {
+        if (!validOrderIds.has(String(p.order_id)) || !validUserIds.has(String(p.user_id))) continue;
+        const cleanLast4 = String(p.last4 ?? '0000').replace(/\D/g, '').padStart(4, '0').slice(-4);
+        insPayment.run(
+          String(p.id),
+          String(p.order_id),
+          String(p.user_id),
+          String(p.method),
+          String(p.provider_label),
+          cleanLast4,
+          Math.max(1, Number(p.amount_cents) || 1),
+          String(p.currency || 'USD'),
+          String(p.status),
+          String(p.transaction_ref),
+          String(p.created_at),
+          String(p.updated_at),
+        );
+      }
+
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+  } else {
+    db.exec(SCHEMA_3NF_DDL);
+  }
+}
+
+initOrMigrateSchema3NF();
 
 function seedInitialCatalogIfEmpty() {
   const now = new Date().toISOString();
@@ -286,17 +566,25 @@ function seedInitialCatalogIfEmpty() {
     },
   ];
 
+  const insertCategory = db.prepare(`
+    INSERT OR IGNORE INTO categories (id, name, sort_order)
+    VALUES (?, ?, ?)
+  `);
   const insertStall = db.prepare(`
     INSERT OR IGNORE INTO stalls (id, name, cuisine, description, booth_number, prep_minutes, is_open, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const insertItem = db.prepare(`
-    INSERT OR IGNORE INTO menu_items (id, stall_id, stall_name, name, category, description, price_cents, prep_minutes, image_url, available, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT OR IGNORE INTO menu_items (id, stall_id, category_id, name, description, price_cents, prep_minutes, image_url, available, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
+  const categoryIdByName = new Map<string, string>(CATEGORY_SEED.map((c) => [c.name, c.id]));
 
   db.exec('BEGIN IMMEDIATE');
   try {
+    for (const c of CATEGORY_SEED) {
+      insertCategory.run(c.id, c.name, c.sort_order);
+    }
     for (const s of starterStalls) {
       insertStall.run(
         s.id,
@@ -314,9 +602,8 @@ function seedInitialCatalogIfEmpty() {
       insertItem.run(
         i.id,
         i.stall_id,
-        i.stall_name,
+        categoryIdByName.get(i.category) ?? 'cat_noodles',
         i.name,
-        i.category,
         i.description,
         i.price_cents,
         i.prep_minutes,
@@ -504,26 +791,75 @@ function mapMenuItemRow(row: Record<string, unknown>) {
   };
 }
 
-function mapOrderRow(row: Record<string, unknown>) {
-  return {
+function mapOrderPaymentStatus(recordStatus: unknown): 'paid' | 'pay_at_stall' | 'refunded' {
+  if (recordStatus === 'paid') return 'paid';
+  if (recordStatus === 'refunded') return 'refunded';
+  return 'pay_at_stall';
+}
+
+function fetchHydratedOrders(whereClause: string, params: Array<string | number>, limit: number) {
+  const summaries = db
+    .prepare(`SELECT * FROM v_order_summaries ${whereClause} ORDER BY created_at DESC LIMIT ?`)
+    .all(...params, limit) as Array<Record<string, unknown>>;
+
+  if (summaries.length === 0) return [];
+
+  const orderIds = summaries.map((r) => String(r.id));
+  const placeholders = orderIds.map(() => '?').join(', ');
+  const itemRows = db
+    .prepare(
+      `
+      SELECT
+        oi.order_id,
+        oi.menu_item_id AS item_id,
+        m.name,
+        m.stall_id,
+        s.name AS stall_name,
+        oi.quantity,
+        oi.unit_price_cents
+      FROM order_items oi
+      JOIN menu_items m ON m.id = oi.menu_item_id
+      JOIN stalls s ON s.id = m.stall_id
+      WHERE oi.order_id IN (${placeholders})
+      ORDER BY s.name ASC, m.name ASC
+      `,
+    )
+    .all(...orderIds) as Array<Record<string, unknown>>;
+
+  const itemsByOrder = new Map<string, Array<Record<string, unknown>>>();
+  for (const ir of itemRows) {
+    const oid = String(ir.order_id);
+    const list = itemsByOrder.get(oid) ?? [];
+    list.push({
+      itemId: ir.item_id,
+      name: ir.name,
+      stallId: ir.stall_id,
+      stallName: ir.stall_name,
+      quantity: ir.quantity,
+      unitPriceCents: ir.unit_price_cents,
+    });
+    itemsByOrder.set(oid, list);
+  }
+
+  return summaries.map((row) => ({
     id: row.id,
     orderCode: row.order_code,
     userId: row.user_id,
     customerName: row.customer_name,
     pickupSlot: row.pickup_slot,
     notes: row.notes,
-    items: JSON.parse(String(row.items_json)),
+    items: itemsByOrder.get(String(row.id)) ?? [],
     subtotalCents: row.subtotal_cents,
     feeCents: row.fee_cents,
     totalCents: row.total_cents,
     status: row.status,
-    paymentId: row.payment_id,
-    paymentMethod: row.payment_method,
-    paymentLabel: row.payment_label,
-    paymentStatus: row.payment_status,
+    paymentId: row.payment_id ?? '',
+    paymentMethod: row.payment_method ?? 'cash_at_stall',
+    paymentLabel: row.payment_label ?? 'Pay at Stall',
+    paymentStatus: mapOrderPaymentStatus(row.payment_record_status),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-  };
+  }));
 }
 
 function mapPaymentRow(row: Record<string, unknown>) {
@@ -567,7 +903,15 @@ async function startServer() {
       .all()
       .map((r) => mapStallRow(r as Record<string, unknown>));
     const menuItems = db
-      .prepare('SELECT * FROM menu_items ORDER BY stall_name ASC, name ASC')
+      .prepare(
+        `
+        SELECT m.*, s.name AS stall_name, c.name AS category
+        FROM menu_items m
+        JOIN stalls s ON s.id = m.stall_id
+        JOIN categories c ON c.id = m.category_id
+        ORDER BY s.name ASC, m.name ASC
+        `,
+      )
       .all()
       .map((r) => mapMenuItemRow(r as Record<string, unknown>));
     res.json({ stalls, menuItems });
@@ -774,10 +1118,8 @@ async function startServer() {
 
   // --- Customer Orders ---
   app.get('/api/orders', requireAuth, (req: AuthedRequest, res) => {
-    const rows = db
-      .prepare('SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 30')
-      .all(req.authUser!.id);
-    res.json({ orders: rows.map((r) => mapOrderRow(r as Record<string, unknown>)) });
+    const orders = fetchHydratedOrders('WHERE user_id = ?', [req.authUser!.id], 30);
+    res.json({ orders });
   });
 
   app.post('/api/orders', requireAuth, (req: AuthedRequest, res) => {
@@ -803,24 +1145,18 @@ async function startServer() {
           ? 'Pay at Stall'
           : 'Card';
     const safeLast4 =
-      typeof last4 === 'string' ? last4.replace(/\D/g, '').slice(-4) || '0000' : '0000';
+      typeof last4 === 'string'
+        ? last4.replace(/\D/g, '').padStart(4, '0').slice(-4)
+        : '0000';
 
     const lookupItem = db.prepare(`
-      SELECT m.id, m.stall_id, m.stall_name, m.name, m.price_cents, m.available, s.is_open
+      SELECT m.id, m.stall_id, s.name AS stall_name, m.name, m.price_cents, m.available, s.is_open
       FROM menu_items m
       JOIN stalls s ON s.id = m.stall_id
       WHERE m.id = ?
     `);
 
-    const resolvedItems: Array<{
-      itemId: string;
-      name: string;
-      stallId: string;
-      stallName: string;
-      quantity: number;
-      unitPriceCents: number;
-    }> = [];
-
+    const mergedItems = new Map<string, { quantity: number; unitPriceCents: number }>();
     let subtotalCents = 0;
 
     for (const entry of items) {
@@ -853,15 +1189,14 @@ async function startServer() {
         return;
       }
 
+      const prev = mergedItems.get(dbItem.id);
+      const nextQty = (prev?.quantity ?? 0) + qty;
+      if (nextQty > 50) {
+        res.status(400).json({ error: 'Item quantity must be between 1 and 50.' });
+        return;
+      }
       subtotalCents += dbItem.price_cents * qty;
-      resolvedItems.push({
-        itemId: dbItem.id,
-        name: dbItem.name,
-        stallId: dbItem.stall_id,
-        stallName: dbItem.stall_name,
-        quantity: qty,
-        unitPriceCents: dbItem.price_cents,
-      });
+      mergedItems.set(dbItem.id, { quantity: nextQty, unitPriceCents: dbItem.price_cents });
     }
 
     const totalCents = subtotalCents + SERVICE_FEE_CENTS;
@@ -871,48 +1206,42 @@ async function startServer() {
     const transactionRef = `TXN-${Date.now().toString(36).toUpperCase()}`;
     const now = new Date().toISOString();
     const isInstantPaid = paymentMethod === 'card' || paymentMethod === 'wallet';
-    const orderPaymentStatus = isInstantPaid ? 'paid' : 'pay_at_stall';
     const paymentRecordStatus = isInstantPaid ? 'paid' : 'pending_stall';
 
     db.exec('BEGIN IMMEDIATE');
     try {
       db.prepare(`
         INSERT INTO orders (
-          id, order_code, user_id, customer_name, pickup_slot, notes, items_json,
-          subtotal_cents, fee_cents, total_cents, status, payment_id, payment_method,
-          payment_label, payment_status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          id, order_code, user_id, pickup_slot, notes, fee_cents, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         orderId,
         orderCode,
         req.authUser!.id,
-        req.authUser!.name,
         pickupSlot.trim(),
         safeNotes,
-        JSON.stringify(resolvedItems),
-        subtotalCents,
         SERVICE_FEE_CENTS,
-        totalCents,
         'confirmed',
-        paymentId,
-        paymentMethod,
-        safeLabel,
-        orderPaymentStatus,
         now,
         now,
       );
 
+      const insOrderItem = db.prepare(`
+        INSERT INTO order_items (order_id, menu_item_id, quantity, unit_price_cents)
+        VALUES (?, ?, ?, ?)
+      `);
+      for (const [menuItemId, line] of mergedItems.entries()) {
+        insOrderItem.run(orderId, menuItemId, line.quantity, line.unitPriceCents);
+      }
+
       db.prepare(`
         INSERT INTO payments (
-          id, order_id, order_code, user_id, customer_name, method, provider_label,
-          last4, amount_cents, currency, status, transaction_ref, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          id, order_id, user_id, method, provider_label, last4, amount_cents, currency, status, transaction_ref, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         paymentId,
         orderId,
-        orderCode,
         req.authUser!.id,
-        req.authUser!.name,
         paymentMethod,
         safeLabel,
         safeLast4,
@@ -932,12 +1261,9 @@ async function startServer() {
       return;
     }
 
-    const orderRow = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as Record<
-      string,
-      unknown
-    >;
+    const [createdOrder] = fetchHydratedOrders('WHERE id = ?', [orderId], 1);
     res.status(201).json({
-      order: mapOrderRow(orderRow),
+      order: createdOrder,
       transactionRef,
     });
   });
@@ -945,8 +1271,8 @@ async function startServer() {
   app.post('/api/orders/:id/cancel', requireAuth, (req: AuthedRequest, res) => {
     const orderId = String(req.params.id);
     const order = db
-      .prepare('SELECT * FROM orders WHERE id = ?')
-      .get(orderId) as Record<string, unknown> | undefined;
+      .prepare('SELECT id, user_id, status FROM orders WHERE id = ?')
+      .get(orderId) as { id: string; user_id: string; status: string } | undefined;
 
     if (!order || order.user_id !== req.authUser!.id) {
       res.status(404).json({ error: 'Order not found.' });
@@ -959,21 +1285,27 @@ async function startServer() {
       return;
     }
 
+    const payment = db
+      .prepare('SELECT id, status FROM payments WHERE order_id = ?')
+      .get(orderId) as { id: string; status: string } | undefined;
+
     const now = new Date().toISOString();
-    const nextPaymentStatus =
-      order.payment_status === 'paid' ? 'refunded' : String(order.payment_status);
-    const nextPaymentRecordStatus = order.payment_status === 'paid' ? 'refunded' : 'pending_stall';
+    const nextPaymentRecordStatus = payment?.status === 'paid' ? 'refunded' : 'pending_stall';
 
     db.exec('BEGIN IMMEDIATE');
     try {
-      db.prepare(
-        'UPDATE orders SET status = ?, payment_status = ?, updated_at = ? WHERE id = ?',
-      ).run('cancelled', nextPaymentStatus, now, orderId);
-      db.prepare('UPDATE payments SET status = ?, updated_at = ? WHERE id = ?').run(
-        nextPaymentRecordStatus,
+      db.prepare('UPDATE orders SET status = ?, updated_at = ? WHERE id = ?').run(
+        'cancelled',
         now,
-        String(order.payment_id),
+        orderId,
       );
+      if (payment) {
+        db.prepare('UPDATE payments SET status = ?, updated_at = ? WHERE id = ?').run(
+          nextPaymentRecordStatus,
+          now,
+          payment.id,
+        );
+      }
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
@@ -982,19 +1314,21 @@ async function startServer() {
       return;
     }
 
-    const updated = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as Record<
-      string,
-      unknown
-    >;
-    res.json({ order: mapOrderRow(updated) });
+    const [updatedOrder] = fetchHydratedOrders('WHERE id = ?', [orderId], 1);
+    res.json({ order: updatedOrder });
   });
 
   // --- Admin Endpoints ---
   app.get('/api/admin/orders', requireAdmin, (_req, res) => {
-    const rows = db
-      .prepare('SELECT * FROM orders ORDER BY created_at DESC LIMIT 60')
+    const orders = fetchHydratedOrders('', [], 60);
+    res.json({ orders });
+  });
+
+  app.get('/api/admin/analytics', requireAdmin, (_req, res) => {
+    const stallRevenue = db
+      .prepare('SELECT * FROM v_admin_stall_revenue ORDER BY gross_revenue_cents DESC')
       .all();
-    res.json({ orders: rows.map((r) => mapOrderRow(r as Record<string, unknown>)) });
+    res.json({ stallRevenue });
   });
 
   app.patch('/api/admin/orders/:id', requireAdmin, (req, res) => {
@@ -1006,37 +1340,42 @@ async function startServer() {
       return;
     }
 
-    const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as
-      | Record<string, unknown>
+    const order = db.prepare('SELECT id FROM orders WHERE id = ?').get(orderId) as
+      | { id: string }
       | undefined;
     if (!order) {
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
 
-    const nextPaymentStatus =
-      paymentStatus && ['paid', 'pay_at_stall', 'refunded'].includes(paymentStatus)
-        ? paymentStatus
-        : String(order.payment_status);
+    const payment = db
+      .prepare('SELECT id, status FROM payments WHERE order_id = ?')
+      .get(orderId) as { id: string; status: string } | undefined;
 
     const pmtRecordStatus =
-      nextPaymentStatus === 'paid'
+      paymentStatus === 'paid'
         ? 'paid'
-        : nextPaymentStatus === 'refunded'
+        : paymentStatus === 'refunded'
           ? 'refunded'
-          : 'pending_stall';
+          : paymentStatus === 'pay_at_stall'
+            ? 'pending_stall'
+            : (payment?.status ?? 'pending_stall');
 
     const now = new Date().toISOString();
     db.exec('BEGIN IMMEDIATE');
     try {
-      db.prepare(
-        'UPDATE orders SET status = ?, payment_status = ?, updated_at = ? WHERE id = ?',
-      ).run(status, nextPaymentStatus, now, orderId);
-      db.prepare('UPDATE payments SET status = ?, updated_at = ? WHERE id = ?').run(
-        pmtRecordStatus,
+      db.prepare('UPDATE orders SET status = ?, updated_at = ? WHERE id = ?').run(
+        status,
         now,
-        String(order.payment_id),
+        orderId,
       );
+      if (payment) {
+        db.prepare('UPDATE payments SET status = ?, updated_at = ? WHERE id = ?').run(
+          pmtRecordStatus,
+          now,
+          payment.id,
+        );
+      }
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
@@ -1045,11 +1384,8 @@ async function startServer() {
       return;
     }
 
-    const updated = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as Record<
-      string,
-      unknown
-    >;
-    res.json({ order: mapOrderRow(updated) });
+    const [updatedOrder] = fetchHydratedOrders('WHERE id = ?', [orderId], 1);
+    res.json({ order: updatedOrder });
   });
 
   app.post('/api/admin/stalls', requireAdmin, (req, res) => {
@@ -1071,19 +1407,28 @@ async function startServer() {
     const prep = Math.max(1, Math.min(120, Number(prepMinutes) || 10));
     const desc = typeof description === 'string' ? description.trim().slice(0, 280) : '';
 
-    db.prepare(`
-      INSERT INTO stalls (id, name, cuisine, description, booth_number, prep_minutes, is_open, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
-    `).run(
-      id,
-      name.trim().slice(0, 80),
-      cuisine.trim().slice(0, 50),
-      desc,
-      boothNumber.trim().slice(0, 20),
-      prep,
-      now,
-      now,
-    );
+    try {
+      db.prepare(`
+        INSERT INTO stalls (id, name, cuisine, description, booth_number, prep_minutes, is_open, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+      `).run(
+        id,
+        name.trim().slice(0, 80),
+        cuisine.trim().slice(0, 50),
+        desc,
+        boothNumber.trim().slice(0, 20),
+        prep,
+        now,
+        now,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('UNIQUE')) {
+        res.status(409).json({ error: 'A stall with that name or booth number already exists.' });
+        return;
+      }
+      throw err;
+    }
 
     const created = db.prepare('SELECT * FROM stalls WHERE id = ?').get(id) as Record<
       string,
@@ -1170,6 +1515,14 @@ async function startServer() {
       return;
     }
 
+    const categoryRow = db
+      .prepare('SELECT id FROM categories WHERE name = ?')
+      .get(category) as { id: string } | undefined;
+    if (!categoryRow) {
+      res.status(400).json({ error: 'Selected category not found.' });
+      return;
+    }
+
     const id = `item_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
     const now = new Date().toISOString();
     const prep = Math.max(1, Math.min(120, Number(prepMinutes) || 10));
@@ -1179,27 +1532,42 @@ async function startServer() {
         ? imageUrl
         : '/src/assets/images/dish_tonkotsu_ramen_1796823639454.jpg';
 
-    db.prepare(`
-      INSERT INTO menu_items (id, stall_id, stall_name, name, category, description, price_cents, prep_minutes, image_url, available, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-    `).run(
-      id,
-      stall.id,
-      stall.name,
-      name.trim().slice(0, 100),
-      category,
-      desc,
-      Math.round(priceCents),
-      prep,
-      img,
-      now,
-      now,
-    );
+    try {
+      db.prepare(`
+        INSERT INTO menu_items (id, stall_id, category_id, name, description, price_cents, prep_minutes, image_url, available, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+      `).run(
+        id,
+        stall.id,
+        categoryRow.id,
+        name.trim().slice(0, 100),
+        desc,
+        Math.round(priceCents),
+        prep,
+        img,
+        now,
+        now,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('UNIQUE')) {
+        res.status(409).json({ error: 'This stall already has an item with that name.' });
+        return;
+      }
+      throw err;
+    }
 
-    const created = db.prepare('SELECT * FROM menu_items WHERE id = ?').get(id) as Record<
-      string,
-      unknown
-    >;
+    const created = db
+      .prepare(
+        `
+        SELECT m.*, s.name AS stall_name, c.name AS category
+        FROM menu_items m
+        JOIN stalls s ON s.id = m.stall_id
+        JOIN categories c ON c.id = m.category_id
+        WHERE m.id = ?
+        `,
+      )
+      .get(id) as Record<string, unknown>;
     res.status(201).json({ item: mapMenuItemRow(created) });
   });
 
@@ -1223,13 +1591,33 @@ async function startServer() {
 
   app.delete('/api/admin/menu/:id', requireAdmin, (req, res) => {
     const itemId = String(req.params.id);
-    db.prepare('DELETE FROM menu_items WHERE id = ?').run(itemId);
-    res.json({ ok: true });
+    try {
+      db.prepare('DELETE FROM menu_items WHERE id = ?').run(itemId);
+      res.json({ ok: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('FOREIGN KEY')) {
+        res.status(409).json({
+          error: 'Cannot delete a dish referenced by past orders. Mark it sold out instead.',
+        });
+        return;
+      }
+      throw err;
+    }
   });
 
   app.get('/api/admin/payments', requireAdmin, (_req, res) => {
     const rows = db
-      .prepare('SELECT * FROM payments ORDER BY created_at DESC LIMIT 60')
+      .prepare(
+        `
+        SELECT p.*, o.order_code, u.name AS customer_name
+        FROM payments p
+        JOIN orders o ON o.id = p.order_id
+        JOIN users u ON u.id = p.user_id
+        ORDER BY p.created_at DESC
+        LIMIT 60
+        `,
+      )
       .all();
     res.json({ payments: rows.map((r) => mapPaymentRow(r as Record<string, unknown>)) });
   });
@@ -1242,37 +1630,20 @@ async function startServer() {
       return;
     }
 
-    const payment = db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId) as
-      | Record<string, unknown>
+    const payment = db.prepare('SELECT id FROM payments WHERE id = ?').get(paymentId) as
+      | { id: string }
       | undefined;
     if (!payment) {
       res.status(404).json({ error: 'Payment not found.' });
       return;
     }
 
-    const orderPaymentStatus =
-      status === 'paid' ? 'paid' : status === 'refunded' ? 'refunded' : 'pay_at_stall';
     const now = new Date().toISOString();
-
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      db.prepare('UPDATE payments SET status = ?, updated_at = ? WHERE id = ?').run(
-        status,
-        now,
-        paymentId,
-      );
-      db.prepare('UPDATE orders SET payment_status = ?, updated_at = ? WHERE id = ?').run(
-        orderPaymentStatus,
-        now,
-        String(payment.order_id),
-      );
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      console.error('Admin payment update failed:', err);
-      res.status(500).json({ error: 'Unable to update payment.' });
-      return;
-    }
+    db.prepare('UPDATE payments SET status = ?, updated_at = ? WHERE id = ?').run(
+      status,
+      now,
+      paymentId,
+    );
 
     res.json({ ok: true });
   });

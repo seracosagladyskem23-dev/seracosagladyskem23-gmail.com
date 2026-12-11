@@ -1,0 +1,83 @@
+// Hawker Lane — Crow's Foot ERD (Paste into https://dbdiagram.io)
+
+Project hawker_lane {
+  database_type: 'PostgreSQL'
+  Note: 'Hawker Lane Food Stall Pre-Order Platform (3NF)'
+}
+
+Table profiles {
+  id uuid [pk, note: 'References auth.users(id) ON DELETE CASCADE']
+  full_name text [not null]
+  role text [not null, note: 'customer | admin']
+  created_at timestamptz [not null]
+}
+
+Table stalls {
+  id uuid [pk]
+  name text [unique, not null]
+  cuisine text [not null]
+  description text [not null]
+  booth_number text [unique, not null]
+  prep_minutes integer [not null]
+  is_open boolean [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table categories {
+  id uuid [pk]
+  name text [unique, not null]
+  sort_order integer [not null]
+}
+
+Table menu_items {
+  id uuid [pk]
+  stall_id uuid [not null, ref: > stalls.id]
+  category_id uuid [not null, ref: > categories.id]
+  name text [not null]
+  description text [not null]
+  price_cents integer [not null]
+  prep_minutes integer [not null]
+  image_url text [not null]
+  available boolean [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+
+  indexes {
+    (stall_id, name) [unique]
+  }
+}
+
+Table orders {
+  id uuid [pk]
+  order_code text [unique, not null]
+  user_id uuid [not null, ref: > profiles.id]
+  pickup_slot text [not null]
+  notes text [not null]
+  fee_cents integer [not null]
+  status text [not null, note: 'confirmed | preparing | ready | completed | cancelled']
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table order_items {
+  order_id uuid [pk, ref: > orders.id]
+  menu_item_id uuid [pk, ref: > menu_items.id]
+  quantity integer [not null]
+  unit_price_cents integer [not null]
+}
+
+Table payments {
+  id uuid [pk]
+  order_id uuid [unique, not null, ref: - orders.id]
+  user_id uuid [not null, ref: > profiles.id]
+  method text [not null, note: 'card | wallet | cash_at_stall']
+  provider_label text [not null]
+  last4 char(4) [not null]
+  amount_cents integer [not null]
+  currency char(3) [not null]
+  status text [not null, note: 'paid | pending_stall | refunded']
+  transaction_ref text [unique, not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
